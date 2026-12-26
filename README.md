@@ -1,5 +1,8 @@
 # FX L1 Robot SDK - 人形机器人软件开发工具包
 
+此仓库收录运动控制SDK04版本的相关内容，仅适用烧录04版本的固件。具体各版本信息请前往不同分支查阅。摇操部分相关操作说明请查阅：https://gento-teleoperation-apex.github.io/Apex_doc_center/
+API说明请查阅：https://tianjizn.github.io/api/index.html
+
 ## 版本管理与兼容性
 
 控制器版本和SDK版本由 **MAJOR_VERSION**、**MINOR_VERSION**、**PATCH_VERSION** 三部分组成。
