@@ -338,7 +338,7 @@ CACB::CACB()
 	init_tag_ = FX_FALSE;
 	base_ = NULL;
 	item_num_ = 0;
-	size_ = 10240;
+	size_ = 102400;
 	base_ = (FX_UCHAR *)malloc(size_);
 	init_tag_ = FX_TRUE;
 	write_pos_ = 1;

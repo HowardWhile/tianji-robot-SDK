@@ -682,5 +682,7 @@ typedef struct
     FX_UCHAR m_Data[256];
 } DDSS;
 
+#define FX_COLLISION_REVERT_TIME_MS 300
+
 #endif
 

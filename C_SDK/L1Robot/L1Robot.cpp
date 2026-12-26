@@ -6432,6 +6432,99 @@ int FX_L1_Runtime_SetHandMaxTor(unsigned int thread_id, FXHandType hand_type, in
     return FUNC_RET_SUCCESS;
 }
 
+int FX_L1_Runtime_EnableCollision(FXObjType obj_type)
+{
+	switch(obj_type)
+	{
+		case FX_OBJ_ARM0:
+		{
+			FX_L0_Arm0_Runtime_EnableCollision();
+			break;
+		}
+		case FX_OBJ_ARM1:
+		{
+			FX_L0_Arm1_Runtime_EnableCollision();
+			break;
+		}
+		default:
+		{
+			_FX_WARN("%s: %s doesn't support the operation", __FUNCTION__, _FX_ObjType2Str(obj_type));
+			return FUNC_RET_INVALID_OBJ;
+		}
+	}
+	return FUNC_RET_SUCCESS;
+}
+
+int FX_L1_Runtime_DisableCollision(FXObjType obj_type)
+{
+	switch(obj_type)
+	{
+		case FX_OBJ_ARM0:
+		{
+			FX_L0_Arm0_Runtime_DisableCollision();
+			break;
+		}
+		case FX_OBJ_ARM1:
+		{
+			FX_L0_Arm1_Runtime_DisableCollision();
+			break;
+		}
+		default:
+		{
+			_FX_WARN("%s: %s doesn't support the operation", __FUNCTION__, _FX_ObjType2Str(obj_type));
+			return FUNC_RET_INVALID_OBJ;
+		}
+	}
+	return FUNC_RET_SUCCESS;
+}
+
+int FX_L1_Runtime_SetCollisionValve(FXObjType obj_type, double joint_low_valve[7], double joint_high_valve[7])
+{
+	switch(obj_type)
+	{
+		case FX_OBJ_ARM0:
+		{
+			FX_L0_Arm0_Runtime_SetCollisionValve(joint_low_valve, joint_high_valve);
+			break;
+		}
+		case FX_OBJ_ARM1:
+		{
+			FX_L0_Arm1_Runtime_SetCollisionValve(joint_low_valve, joint_high_valve);
+			break;
+		}
+		default:
+		{
+			_FX_WARN("%s: %s doesn't support the operation", __FUNCTION__, _FX_ObjType2Str(obj_type));
+			return FUNC_RET_INVALID_OBJ;
+		}
+	}
+	return FUNC_RET_SUCCESS;
+
+}
+
+int FX_L1_Runtime_GetCollisionState(FXObjType obj_type, int* enabled, int* joint_collision_state)
+{
+	switch(obj_type)
+	{
+		case FX_OBJ_ARM0:
+		{
+			FX_L0_Arm0_Runtime_GetCollisionState(enabled, joint_collision_state);
+			break;
+		}
+		case FX_OBJ_ARM1:
+		{
+			FX_L0_Arm1_Runtime_GetCollisionState(enabled, joint_collision_state);
+			break;
+		}
+		default:
+		{
+			_FX_WARN("%s: %s doesn't support the operation", __FUNCTION__, _FX_ObjType2Str(obj_type));
+			return FUNC_RET_INVALID_OBJ;
+		}
+	}
+	return FUNC_RET_SUCCESS;
+}
+
 int _FX_MapMotionRetToFuncRet(int motion_ret)
 {
     switch (motion_ret)

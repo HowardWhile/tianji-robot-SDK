@@ -638,6 +638,26 @@ int FX_L0_Arm0_Runtime_StopTraj(unsigned int thread_id)
     return ((RobotCtrl::Arm0_Runtime_StopTraj(thread_id) == FX_TRUE) ? 0 : -1);
 }
 
+int FX_L0_Arm0_Runtime_EnableCollision()
+{
+	return ((RobotCtrl::Arm0_Runtime_EnableCollision() == FX_TRUE) ? 0 : -1);
+}
+
+int FX_L0_Arm0_Runtime_DisableCollision()
+{
+	return ((RobotCtrl::Arm0_Runtime_DisableCollision() == FX_TRUE) ? 0 : -1);
+}
+
+int FX_L0_Arm0_Runtime_SetCollisionValve(double joint_low_valve[7], double joint_high_valve[7])
+{
+	return ((RobotCtrl::Arm0_Runtime_SetCollisionValve(joint_low_valve, joint_high_valve) == FX_TRUE) ? 0 : -1);
+}
+
+int FX_L0_Arm0_Runtime_GetCollisionState(int* enabled, int* joint_collision_state)
+{
+	return ((RobotCtrl::Arm0_Runtime_GetCollisionState(enabled, joint_collision_state) == FX_TRUE) ? 0 : -1);
+}
+
 // Arm1
 int FX_L0_Arm1_Runtime_EmergencyStop(unsigned int thread_id)
 {
@@ -747,6 +767,26 @@ int FX_L0_Arm1_Runtime_RunTraj(unsigned int thread_id)
 int FX_L0_Arm1_Runtime_StopTraj(unsigned int thread_id)
 {
     return ((RobotCtrl::Arm1_Runtime_StopTraj(thread_id) == FX_TRUE) ? 0 : -1);
+}
+
+int FX_L0_Arm1_Runtime_EnableCollision()
+{
+	return ((RobotCtrl::Arm1_Runtime_EnableCollision() == FX_TRUE) ? 0 : -1);
+}
+
+int FX_L0_Arm1_Runtime_DisableCollision()
+{
+	return ((RobotCtrl::Arm1_Runtime_DisableCollision() == FX_TRUE) ? 0 : -1);
+}
+
+int FX_L0_Arm1_Runtime_SetCollisionValve(double joint_low_valve[7], double joint_high_valve[7])
+{
+	return ((RobotCtrl::Arm1_Runtime_SetCollisionValve(joint_low_valve, joint_high_valve) == FX_TRUE) ? 0 : -1);
+}
+
+int FX_L0_Arm1_Runtime_GetCollisionState(int* enabled, int* joint_collision_state)
+{
+	return ((RobotCtrl::Arm1_Runtime_GetCollisionState(enabled, joint_collision_state) == FX_TRUE) ? 0 : -1);
 }
 
 // Head

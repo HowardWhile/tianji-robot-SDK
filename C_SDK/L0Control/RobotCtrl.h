@@ -5,6 +5,21 @@
 #include "UdpCommon.h"
 #include "Utility.h"
 
+typedef struct
+{
+	int run_state; // 0: not running; 1: running
+	double joint_low_valve[7];
+	double joint_high_valve[7];
+	int collision_state;
+	int request_revert_pos; //0: no revert request; 1: revert processing; 3: finish revert action
+	int request_revert_count;
+}CollisionItem;
+
+typedef struct
+{
+	CollisionItem arm[2];
+}Collision;
+
 class RobotCtrl
 {
 public:
@@ -182,6 +197,10 @@ public:
 	static FX_BOOL Arm0_Runtime_SetTraj(FX_UINT32 thread_id, FX_INT32 serial, FX_INT32 point_num, FX_DOUBLE *point_data);
 	static FX_BOOL Arm0_Runtime_RunTraj(FX_UINT32 thread_id);
 	static FX_BOOL Arm0_Runtime_StopTraj(FX_UINT32 thread_id);
+	static FX_BOOL Arm0_Runtime_EnableCollision();
+	static FX_BOOL Arm0_Runtime_DisableCollision();
+	static FX_BOOL Arm0_Runtime_SetCollisionValve(FX_DOUBLE joint_low_valve[7], FX_DOUBLE joint_high_valve[7]);
+	static FX_BOOL Arm0_Runtime_GetCollisionState(FX_INT32* enabled, FX_INT32* joint_collision_state);
 	/*(2) ARM1 设置目标关节位置  设置目标扭矩 设置速度 设置加速度
 		 设置关节刚度参数  设置关节阻尼参数 设置笛卡尔刚度参数 设置笛卡尔阻尼参数
 		 设置工具刚度参数  设置工具阻尼参数 设置扭矩阻抗类型 设置拖动类型
@@ -208,6 +227,10 @@ public:
 	static FX_BOOL Arm1_Runtime_SetTraj(FX_UINT32 thread_id, FX_INT32 serial, FX_INT32 point_num, FX_DOUBLE *point_data);
 	static FX_BOOL Arm1_Runtime_RunTraj(FX_UINT32 thread_id);
 	static FX_BOOL Arm1_Runtime_StopTraj(FX_UINT32 thread_id);
+	static FX_BOOL Arm1_Runtime_EnableCollision();
+	static FX_BOOL Arm1_Runtime_DisableCollision();
+	static FX_BOOL Arm1_Runtime_SetCollisionValve(FX_DOUBLE joint_low_valve[7], FX_DOUBLE joint_high_value[7]);
+	static FX_BOOL Arm1_Runtime_GetCollisionState(FX_INT32* enabled, FX_INT32* joint_collision_state);
 	/*(3) HEAD 设置目标关节位置  设置速度 设置加速度*/
 	static FX_BOOL Head_Runtime_EmergencyStop(FX_UINT32 thread_id);
 	static FX_BOOL Head_Runtime_SetState(FX_UINT32 thread_id, FX_INT32 state);
@@ -269,6 +292,8 @@ public:
     FX_VOID DoBeat();
 	FX_BOOL WaitOpReturn(FX_INT32 serial, FX_INT32 timeout);
 
+	FX_VOID DoCollision();
+	FX_BOOL CheckCollision(int arm_id);
 private:
 	FX_BOOL m_LinkTag;
 	std::atomic<FX_BOOL> m_RtSendLock;
@@ -302,7 +327,8 @@ private:
 	DDSS *pDDSS2;
 
     CACB m_RuntimeACB[8];
-
+	Collision collision;
+	CACB collision_acb[2];
 #ifdef CMPL_WIN
 	MMRESULT m_TimeEventID;
 #endif
@@ -318,5 +344,7 @@ private:
 	static FX_BOOL SetInt(FX_UINT32 thread_id, FX_INT32 cmd, FX_INT32 num, FX_INT32 *pdata);
 	static FX_BOOL SetShortInt(FX_UINT32 thread_id, FX_INT32 cmd, FX_INT32 num, FX_INT16 *pdata);
 	static FX_BOOL SetRawData(FX_UINT32 thread_id, FX_INT32 cmd, FX_INT32 num, FX_UCHAR *pdata);
+
+	static FX_VOID RecordArmPosFbk(FX_INT32 arm_id, FX_FLOAT arm_pos[7]);
 };
 #endif

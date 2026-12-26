@@ -1226,6 +1226,50 @@ extern "C"
      */
     FX_L1_SDK_API int FX_L1_Runtime_SetHandMaxTor(unsigned int thread_id, FXHandType hand_type, int max_tor[24]);
 
+    /**
+     * @brief Enable collision detection.
+     *
+     * @param obj_type Target object type.
+     *
+     * @return Defined in FXFuncReturn.
+     *
+     * @see FXFuncReturn
+     */
+	FX_L1_SDK_API int FX_L1_Runtime_EnableCollision(FXObjType obj_type);
+    /**
+     * @brief Disable collision detection.
+     *
+     * @param obj_type Target object type.
+     *
+     * @return Defined in FXFuncReturn.
+     *
+     * @see FXFuncReturn
+     */	
+	FX_L1_SDK_API int FX_L1_Runtime_DisableCollision(FXObjType obj_type);
+    /**
+     * @brief Set collision detection valves.
+     *
+     * @param obj_type Target object type.
+     * @param joint_low_valve Low frequency joint external force valve, unit in N*m.
+     * @param joint_high_valve High frequency joint external force valve, unit in N*m.
+     *
+     * @return Defined in FXFuncReturn.
+     *
+     * @see FXFuncReturn
+     */	
+	FX_L1_SDK_API int FX_L1_Runtime_SetCollisionValve(FXObjType obj_type, double joint_low_valve[7], double joint_high_valve[7]);
+    /**
+     * @brief Get collision detection states.
+     *
+     * @param obj_type Target object type.
+     * @param enabled Running state of collision detection. 0: not running; 1: running.
+     * @param joint_collision_state LSB0~6 show which joint detect a collision. 0: no collision; 1: collision happend
+     *
+     * @return Defined in FXFuncReturn.
+     *
+     * @see FXFuncReturn
+     */	
+	FX_L1_SDK_API int FX_L1_Runtime_GetCollisionState(FXObjType obj_type, int* enabled, int* joint_collision_state);
     /* =========================================================
      * Kinematics and motion planning APIs
      * ========================================================= */

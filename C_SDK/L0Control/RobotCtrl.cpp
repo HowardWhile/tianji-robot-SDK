@@ -1,7 +1,245 @@
 ﻿#include "RobotCtrl.h"
 #include <time.h>
+#include "FXMath.h"
+#include "FXMatrix.h"
 
 static RobotCtrl *m_InsRobot = NULL;
+
+/* ============================================================================
+ * Internal Joint-Space Collision Detection (LP 0~3 Hz + HP 5~20 Hz)
+ * ============================================================================ */
+#define FX_COL_ARM_NUM          2
+#define FX_COL_DOF_MAX          7
+#define FX_COL_MAX_DT_STEPS     20
+#define FX_COL_LP_CUTOFF_HZ     (3.0)
+#define FX_COL_HP_CUTOFF_HZ     (5.0)
+#define FX_COL_HP_LPF_HZ        (20.0)
+#define FX_COL_STARTUP_MUTE     25
+#define FX_COL_CONFIRM_STEPS    5
+
+
+static const FX_DOUBLE def_low[7]  = { 10.540662, 18.500000, 4.072528, 8.500000, 0.567422, 0.640113, 0.471212 };
+static const FX_DOUBLE def_high[7] = { 10.233912, 21.067787, 6.222455, 8.170912, 0.466552, 0.583832, 0.494975 };
+
+typedef struct
+{
+    FX_UINT32 confirm;
+    FX_UINT32 above;
+} FX_ColChannelDetector;
+
+typedef struct
+{
+    FX_BOOL               initialized;
+    volatile FX_BOOL      reset_req;
+    FX_INT32              last_frame_serial;
+    FX_UINT32             step_count;
+    FX_ColChannelDetector joint_lp_det[FX_COL_DOF_MAX];
+    FX_ColChannelDetector joint_hp_det[FX_COL_DOF_MAX];
+    FX_DOUBLE             lp_filt[FX_COL_DOF_MAX];
+    FX_BOOL               lp_inited;
+    FX_DOUBLE             hp_lpf_filt[FX_COL_DOF_MAX];
+    FX_DOUBLE             hp_prev_in[FX_COL_DOF_MAX];
+    FX_DOUBLE             hp_residual[FX_COL_DOF_MAX];
+    FX_BOOL               hp_inited;
+} FX_ColArmState;
+
+static FX_ColArmState COL_ARM_STATE[FX_COL_ARM_NUM];
+
+static FX_BOOL fx_col_channel_update(FX_ColChannelDetector *d, FX_DOUBLE magnitude, FX_DOUBLE threshold)
+{
+    if (threshold <= 0.0)
+    {
+        d->above = 0;
+        return FX_FALSE;
+    }
+    if (magnitude >= threshold)
+    {
+        if (d->above < d->confirm)
+        {
+            d->above++;
+        }
+    }
+    else
+    {
+        d->above = 0;
+    }
+    return (d->above >= d->confirm) ? FX_TRUE : FX_FALSE;
+}
+
+static FX_VOID fx_col_reset_filters(FX_ColArmState *st)
+{
+    FX_INT32 i = 0;
+    st->lp_inited  = FX_FALSE;
+    st->hp_inited  = FX_FALSE;
+    st->step_count = 0;
+    memset(st->lp_filt, 0, sizeof(st->lp_filt));
+    memset(st->hp_lpf_filt, 0, sizeof(st->hp_lpf_filt));
+    memset(st->hp_prev_in, 0, sizeof(st->hp_prev_in));
+    memset(st->hp_residual, 0, sizeof(st->hp_residual));
+    for (i = 0; i < FX_COL_DOF_MAX; ++i)
+    {
+        st->joint_lp_det[i].above = 0;
+        st->joint_hp_det[i].above = 0;
+    }
+}
+
+static FX_VOID fx_col_ensure_init(FX_INT32 arm_id)
+{
+    FX_ColArmState *st = &COL_ARM_STATE[arm_id];
+    FX_INT32 i = 0;
+    if (st->initialized == FX_TRUE)
+    {
+        return;
+    }
+    memset(st, 0, sizeof(FX_ColArmState));
+    st->last_frame_serial = -1;
+    for (i = 0; i < FX_COL_DOF_MAX; ++i)
+    {
+        st->joint_lp_det[i].confirm = FX_COL_CONFIRM_STEPS;
+        st->joint_hp_det[i].confirm = FX_COL_CONFIRM_STEPS;
+    }
+    st->initialized = FX_TRUE;
+}
+
+FX_VOID FX_Col_RequestReset(FX_INT32 arm_id)
+{
+    if (arm_id < 0 || arm_id >= FX_COL_ARM_NUM)
+    {
+        return;
+    }
+    fx_col_ensure_init(arm_id);
+    COL_ARM_STATE[arm_id].reset_req = FX_TRUE;
+}
+
+FX_BOOL FX_Col_CheckArmFrame(FX_INT32 arm_id,
+                             const ROBOT_RT *rt,
+                             const FX_DOUBLE thr_lp[FX_COL_DOF_MAX],
+                             const FX_DOUBLE thr_hp[FX_COL_DOF_MAX],
+                             int* out_collision_state)
+{
+    FX_ColArmState *st = NULL;
+    const ARM_RT *arm = NULL;
+    FX_INT32 cur_serial = 0;
+    FX_INT32 delta = 1;
+    FX_DOUBLE dt = 0.001;
+    FX_DOUBLE w_lp_dt = 0.0;
+    FX_DOUBLE a_lp = 1.0;
+    FX_DOUBLE w_hp_lpf_dt = 0.0;
+    FX_DOUBLE a_hp_lpf = 1.0;
+    FX_DOUBLE a_hp = 0.0;
+    FX_BOOL in_mute = FX_FALSE;
+    FX_BOOL collision = FX_FALSE;
+    FX_INT32 i = 0;
+
+    if (rt == NULL || thr_lp == NULL || thr_hp == NULL ||
+        arm_id < 0 || arm_id >= FX_COL_ARM_NUM)
+    {
+        return FX_FALSE;
+    }
+
+    fx_col_ensure_init(arm_id);
+    st = &COL_ARM_STATE[arm_id];
+    arm = &rt->m_ARMS[arm_id];
+
+    if (st->reset_req == FX_TRUE)
+    {
+        fx_col_reset_filters(st);
+        st->last_frame_serial = -1;
+        st->reset_req = FX_FALSE;
+    }
+
+    cur_serial = rt->m_RT_FrameSerial;
+    if (st->last_frame_serial == cur_serial)
+    {
+        return FX_FALSE;
+    }
+    if ((st->last_frame_serial >= 0) && (cur_serial > st->last_frame_serial))
+    {
+        delta = cur_serial - st->last_frame_serial;
+        if (delta > FX_COL_MAX_DT_STEPS) delta = FX_COL_MAX_DT_STEPS;
+        dt = (FX_DOUBLE)delta * 0.001;
+    }
+    st->last_frame_serial = cur_serial;
+
+    if ((arm->m_ARM_State.m_CurState != ARM_STATE_POSITION) &&
+        (arm->m_ARM_State.m_CurState != ARM_STATE_TORQUE))
+    {
+        fx_col_reset_filters(st);
+        return FX_FALSE;
+    }
+
+    st->step_count++;
+    in_mute = (st->step_count <= FX_COL_STARTUP_MUTE) ? FX_TRUE : FX_FALSE;
+
+    w_lp_dt     = FXARMD_2PI * FX_COL_LP_CUTOFF_HZ * dt;
+    a_lp        = w_lp_dt / (1.0 + w_lp_dt);
+    w_hp_lpf_dt = FXARMD_2PI * FX_COL_HP_LPF_HZ * dt;
+    a_hp_lpf    = w_hp_lpf_dt / (1.0 + w_hp_lpf_dt);
+    a_hp        = 1.0 / (1.0 + FXARMD_2PI * FX_COL_HP_CUTOFF_HZ * dt);
+
+    for (i = 0; i < FX_COL_DOF_MAX; ++i)
+    {
+        const FX_DOUBLE raw = (FX_DOUBLE)arm->m_ARM_OUT.m_ARM_FBK_Joint_ExternalTorEst[i];
+        FX_DOUBLE lp_mag = 0.0;
+        FX_DOUBLE hp_in = raw;
+        FX_DOUBLE hp_val = 0.0;
+        FX_DOUBLE hp_mag = 0.0;
+        FX_BOOL trig_lp = FX_FALSE;
+        FX_BOOL trig_hp = FX_FALSE;
+
+        /* Channel 1 (LP): 0 ~ 3 Hz */
+        if (st->lp_inited == FX_FALSE)
+        {
+            st->lp_filt[i] = raw;
+        }
+        else
+        {
+            st->lp_filt[i] += a_lp * (raw - st->lp_filt[i]);
+        }
+        lp_mag = FX_Fabs(st->lp_filt[i]);
+
+        /* Channel 2 (HP): 5 ~ 20 Hz band-pass */
+        if (st->hp_inited == FX_FALSE)
+        {
+            st->hp_lpf_filt[i] = raw;
+        }
+        else
+        {
+            st->hp_lpf_filt[i] += a_hp_lpf * (raw - st->hp_lpf_filt[i]);
+        }
+        hp_in = st->hp_lpf_filt[i];
+
+        if (st->hp_inited == FX_TRUE)
+        {
+            hp_val = a_hp * (st->hp_residual[i] + hp_in - st->hp_prev_in[i]);
+        }
+        st->hp_prev_in[i]  = hp_in;
+        st->hp_residual[i] = hp_val;
+        hp_mag = FX_Fabs(hp_val);
+
+        if (in_mute == FX_FALSE)
+        {
+            trig_lp = fx_col_channel_update(&st->joint_lp_det[i], lp_mag, thr_lp[i]);
+            trig_hp = fx_col_channel_update(&st->joint_hp_det[i], hp_mag, thr_hp[i]);
+        }
+
+        if (trig_lp == FX_TRUE || trig_hp == FX_TRUE)
+        {
+            collision = FX_TRUE;
+            if (out_collision_state != NULL)
+            {
+                *out_collision_state |= (1<<i);
+            }
+        }
+    }
+
+    st->lp_inited = FX_TRUE;
+    st->hp_inited = FX_TRUE;
+    return collision;
+}
+
+
+
 
 #ifdef CMPL_WIN
 FX_VOID CALLBACK CallBackFunc2(UINT uTimerID, UINT uMsg, DWORD_PTR dwUser, DWORD_PTR dw1, DWORD_PTR dw2)
@@ -51,6 +289,17 @@ RobotCtrl::RobotCtrl()
 	m_last_response_timeout_cnt = 0;
 	m_respones_time_tag = 0;
 	m_respones_time_cnt = 0;
+
+	memset(&collision, 0, sizeof(Collision));
+    for (int i = 0; i < 2; i++)
+    {
+		memcpy(collision.arm[i].joint_low_valve, def_low,  sizeof(def_low));
+		memcpy(collision.arm[i].joint_high_valve, def_high, sizeof(def_high));
+		collision_acb[i].Empty();
+	}
+	
+	FX_Col_RequestReset(0);
+	FX_Col_RequestReset(1);
 }
 
 RobotCtrl::~RobotCtrl()
@@ -2318,6 +2567,10 @@ FX_BOOL RobotCtrl::Arm0_State_Reset()
 	{
 		return FX_FALSE;
 	}
+	FX_Col_RequestReset(0);
+	ins->collision.arm[0].request_revert_pos = 0;
+	ins->collision.arm[0].request_revert_count = 0;
+	ins->collision.arm[0].collision_state = 0;
 	return ins->WaitOpReturn(serial, 500);
 }
 
@@ -2339,6 +2592,10 @@ FX_BOOL RobotCtrl::Arm1_State_Reset()
 	{
 		return FX_FALSE;
 	}
+	FX_Col_RequestReset(1);
+	ins->collision.arm[1].request_revert_pos = 0;
+	ins->collision.arm[1].request_revert_count = 0;	
+	ins->collision.arm[1].collision_state = 0;
 	return ins->WaitOpReturn(serial, 500);
 }
 
@@ -2421,7 +2678,11 @@ FX_BOOL RobotCtrl::Arm0_Runtime_SetTag(FX_UINT32 thread_id, FX_INT32 tag)
 }
 
 FX_BOOL RobotCtrl::Arm0_Runtime_SetJointPosCmd(FX_UINT32 thread_id, FX_DOUBLE joint_pos[7])
-{
+{	
+	if(RobotCtrl::GetIns()->collision.arm[0].collision_state != 0)
+	{
+		return FX_FALSE;
+	}
 	return RobotCtrl::SetFLoat(thread_id, UDP_ARM0_RT_CmdJointPos, 7, joint_pos);
 }
 
@@ -2561,6 +2822,35 @@ FX_BOOL RobotCtrl::Arm0_Runtime_StopTraj(FX_UINT32 thread_id)
 	return SetIns(thread_id, UDP_ARM0_SP_StopTraj);
 }
 
+FX_BOOL RobotCtrl::Arm0_Runtime_EnableCollision()
+{
+    FX_Col_RequestReset(0);
+	RobotCtrl::GetIns()->collision.arm[0].run_state = 1;	
+	return FX_TRUE;
+}
+
+FX_BOOL RobotCtrl::Arm0_Runtime_DisableCollision()
+{
+	RobotCtrl::GetIns()->collision.arm[0].run_state = 0;
+	return FX_TRUE;
+}
+
+FX_BOOL RobotCtrl::Arm0_Runtime_SetCollisionValve(FX_DOUBLE joint_low_valve[7], FX_DOUBLE joint_high_valve[7])
+{
+	RobotCtrl* ins = RobotCtrl::GetIns();
+	memcpy(ins->collision.arm[0].joint_low_valve, joint_low_valve, sizeof(FX_DOUBLE)*7);
+	memcpy(ins->collision.arm[0].joint_high_valve, joint_high_valve, sizeof(FX_DOUBLE)*7);
+	return FX_TRUE;
+}
+
+FX_BOOL RobotCtrl::Arm0_Runtime_GetCollisionState(FX_INT32* enabled, FX_INT32* joint_collision_state)
+{
+	RobotCtrl* ins = RobotCtrl::GetIns();
+	*enabled = ins->collision.arm[0].run_state;
+	*joint_collision_state = ins->collision.arm[0].collision_state;
+	return FX_TRUE;
+}
+
 FX_BOOL RobotCtrl::Arm1_Runtime_EmergencyStop(FX_UINT32 thread_id)
 {
 	return RobotCtrl::SetRawData(thread_id, UDP_ARM1_SP_Emcy, 0, NULL);
@@ -2578,6 +2868,10 @@ FX_BOOL RobotCtrl::Arm1_Runtime_SetTag(FX_UINT32 thread_id, FX_INT32 tag)
 
 FX_BOOL RobotCtrl::Arm1_Runtime_SetJointPosCmd(FX_UINT32 thread_id, FX_DOUBLE joint_pos[7])
 {
+	if(RobotCtrl::GetIns()->collision.arm[1].collision_state != 0)
+	{
+		return FX_FALSE;
+	}
 	return RobotCtrl::SetFLoat(thread_id, UDP_ARM1_RT_CmdJointPos, 7, joint_pos);
 }
 
@@ -2715,6 +3009,35 @@ FX_BOOL RobotCtrl::Arm1_Runtime_RunTraj(FX_UINT32 thread_id)
 FX_BOOL RobotCtrl::Arm1_Runtime_StopTraj(FX_UINT32 thread_id)
 {
 	return SetIns(thread_id, UDP_ARM1_SP_StopTraj);
+}
+
+FX_BOOL RobotCtrl::Arm1_Runtime_EnableCollision()
+{
+	FX_Col_RequestReset(1);
+	RobotCtrl::GetIns()->collision.arm[1].run_state = 1;
+	return FX_TRUE;
+}
+
+FX_BOOL RobotCtrl::Arm1_Runtime_DisableCollision()
+{
+	RobotCtrl::GetIns()->collision.arm[1].run_state = 0;
+	return FX_TRUE;
+}
+
+FX_BOOL RobotCtrl::Arm1_Runtime_SetCollisionValve(FX_DOUBLE joint_low_valve[7], FX_DOUBLE joint_high_valve[7])
+{
+	RobotCtrl* ins = RobotCtrl::GetIns();
+	memcpy(ins->collision.arm[1].joint_low_valve, joint_low_valve, sizeof(FX_DOUBLE)*7);
+	memcpy(ins->collision.arm[1].joint_high_valve, joint_high_valve, sizeof(FX_DOUBLE)*7);
+	return FX_TRUE;
+}
+
+FX_BOOL RobotCtrl::Arm1_Runtime_GetCollisionState(FX_INT32* enabled, FX_INT32* joint_collision_state)
+{
+	RobotCtrl* ins = RobotCtrl::GetIns();
+	*enabled = ins->collision.arm[1].run_state;
+	*joint_collision_state = ins->collision.arm[1].collision_state;
+	return FX_TRUE;
 }
 
 FX_BOOL RobotCtrl::Head_Runtime_EmergencyStop(FX_UINT32 thread_id)
@@ -3069,6 +3392,9 @@ FX_VOID RobotCtrl::DoRecv()
 			ins->m_RT_NA.m_buf.m_Rlen = 0;
 		}
 		ins->m_RT_NA.OnRecv();
+		ins->RecordArmPosFbk(0, ins->m_RobotRT.m_ARMS[0].m_ARM_OUT.m_ARM_FBK_Joint_Pos);
+		ins->RecordArmPosFbk(1, ins->m_RobotRT.m_ARMS[1].m_ARM_OUT.m_ARM_FBK_Joint_Pos);
+		ins->DoCollision();
 	}
 	ins->m_SG_NA.OnRecv();
 	if (ins->m_SG_NA.m_buf.m_Rlen > 0)
@@ -3211,6 +3537,115 @@ FX_BOOL RobotCtrl::WaitOpReturn(FX_INT32 serial, FX_INT32 timeout)
 		}
 	}
 	return FX_FALSE;
+}
+
+FX_VOID RobotCtrl::RecordArmPosFbk(FX_INT32 arm_id, FX_FLOAT arm_pos[7])
+{
+	RobotCtrl *ins = RobotCtrl::GetIns();
+	FX_FLOAT dummy_pos[7] = {0};
+	
+	int cur_num = ins->collision_acb[arm_id].OnGetStoreNum();
+	if(cur_num >= FX_COLLISION_REVERT_TIME_MS)
+	{
+		ins->collision_acb[arm_id].ReadBuf((FX_UCHAR*)dummy_pos, sizeof(FX_FLOAT)*7);
+	}
+	ins->collision_acb[arm_id].WriteBuf((FX_UCHAR*)arm_pos, sizeof(FX_FLOAT)*7);
+}
+
+FX_VOID RobotCtrl::DoCollision()
+{
+	RobotCtrl *ins = RobotCtrl::GetIns();
+
+	if(ins->collision.arm[0].request_revert_pos == 1)
+	{
+		ins->collision.arm[0].request_revert_count++;
+		if(ins->collision.arm[0].request_revert_count >= FX_COLLISION_REVERT_TIME_MS)
+		{
+			ins->Arm0_Runtime_EmergencyStop(7);
+			ins->collision.arm[0].request_revert_pos = 2;
+		}
+	}
+
+	if(ins->collision.arm[1].request_revert_pos == 1)
+	{
+		ins->collision.arm[1].request_revert_count++;
+		if(ins->collision.arm[1].request_revert_count >= FX_COLLISION_REVERT_TIME_MS)
+		{
+			ins->Arm1_Runtime_EmergencyStop(7);
+			ins->collision.arm[1].request_revert_pos = 2;
+		}
+	}
+	
+	if(ins->collision.arm[0].collision_state != 0 
+		|| ins->collision.arm[1].collision_state != 0)
+	{
+		return ;
+	}
+	for(int i = 0; i < 2; i++)
+	{
+		if(ins->collision.arm[i].run_state == 0)
+		{
+			continue;
+		}
+		if(ins->CheckCollision(i))
+		{
+			// send emcy signal
+			if(ins->m_RobotRT.m_ARMS[i].m_ARM_State.m_CmdState == ARM_STATE_TORQUE)
+			{
+				if(i == 0)
+				{
+					FX_FLOAT revert_pos[7] = {0};
+					FX_DOUBLE revert_pos_d[7] = {0};
+					ins->collision_acb[0].PeekBuf((FX_UCHAR*)revert_pos, sizeof(FX_FLOAT)*7);
+					ins->collision.arm[0].request_revert_pos = 1;
+					ins->collision.arm[0].request_revert_count = 0;
+					revert_pos_d[0] = revert_pos[0];
+					revert_pos_d[1] = revert_pos[1];
+					revert_pos_d[2] = revert_pos[2];
+					revert_pos_d[3] = revert_pos[3];
+					revert_pos_d[4] = revert_pos[4];
+					revert_pos_d[5] = revert_pos[5];
+					revert_pos_d[6] = revert_pos[6];
+					ins->SetFLoat(7, UDP_ARM0_RT_CmdJointPos, 7, revert_pos_d);
+					ins->Arm1_Runtime_EmergencyStop(7);
+				}
+				else // i == 1
+				{
+					FX_FLOAT revert_pos[7] = {0};
+					FX_DOUBLE revert_pos_d[7] = {0};
+					ins->collision_acb[1].PeekBuf((FX_UCHAR*)revert_pos, sizeof(FX_FLOAT)*7);
+					ins->collision.arm[1].request_revert_pos = 1;
+					ins->collision.arm[1].request_revert_count = 0;
+					revert_pos_d[0] = revert_pos[0];
+					revert_pos_d[1] = revert_pos[1];
+					revert_pos_d[2] = revert_pos[2];
+					revert_pos_d[3] = revert_pos[3];
+					revert_pos_d[4] = revert_pos[4];
+					revert_pos_d[5] = revert_pos[5];
+					revert_pos_d[6] = revert_pos[6];
+					ins->SetFLoat(7, UDP_ARM1_RT_CmdJointPos, 7, revert_pos_d);
+					ins->Arm0_Runtime_EmergencyStop(7);
+				}				
+			}
+			else
+			{
+				ins->Arm0_Runtime_EmergencyStop(7);
+				ins->Arm1_Runtime_EmergencyStop(7);
+			}
+			ins->Body_Runtime_EmergencyStop(7);
+			ins->Head_Runtime_EmergencyStop(7);
+			ins->Lift_Runtime_EmergencyStop(7);
+			return ;
+		}
+	}
+}
+
+FX_BOOL RobotCtrl::CheckCollision(int arm_id)
+{
+	return FX_Col_CheckArmFrame(arm_id, &m_RobotRT,
+				collision.arm[arm_id].joint_low_valve,
+				collision.arm[arm_id].joint_high_valve,
+				&collision.arm[arm_id].collision_state);
 }
 
 FX_BOOL RobotCtrl::SetIns(FX_UINT32 thread_id, FX_INT32 cmd)

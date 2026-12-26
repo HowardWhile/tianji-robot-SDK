@@ -1051,6 +1051,10 @@ extern "C"
    */
   CONTROL_SDK_API int FX_L0_Arm0_Runtime_StopTraj(unsigned int thread_id);
 
+  CONTROL_SDK_API int FX_L0_Arm0_Runtime_EnableCollision();
+  CONTROL_SDK_API int FX_L0_Arm0_Runtime_DisableCollision();
+  CONTROL_SDK_API int FX_L0_Arm0_Runtime_SetCollisionValve(double joint_low_valve[7], double joint_high_valve[7]);
+  CONTROL_SDK_API int FX_L0_Arm0_Runtime_GetCollisionState(int* enabled, int* joint_collision_state);
   /**
    * @brief Trigger emergency stop for Arm1.
    *
@@ -1247,6 +1251,11 @@ extern "C"
    * @return 0 on success, -1 on failure.
    */
   CONTROL_SDK_API int FX_L0_Arm1_Runtime_StopTraj(unsigned int thread_id);
+
+  CONTROL_SDK_API int FX_L0_Arm1_Runtime_EnableCollision();
+  CONTROL_SDK_API int FX_L0_Arm1_Runtime_DisableCollision();
+  CONTROL_SDK_API int FX_L0_Arm1_Runtime_SetCollisionValve(double joint_low_valve[7], double joint_high_valve[7]);
+  CONTROL_SDK_API int FX_L0_Arm1_Runtime_GetCollisionState(int* enabled, int* joint_collision_state);
 
   /**
    * @brief Trigger emergency stop for Head.
